@@ -1,0 +1,664 @@
+\documentclass[11pt,a4paper]{article}
+
+% ---------------------------------------------------------------- packages
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage[margin=2.3cm]{geometry}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{float}
+\usepackage{caption}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{xspace}
+\usepackage{listings}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,backgrounds,calc,fit,positioning}
+\usepackage[hidelinks]{hyperref}
+
+% ---------------------------------------------------------------- helpers
+\newcommand{\code}[1]{\texttt{#1}}
+\definecolor{fillred}{RGB}{176,32,32}
+\newcommand{\FI}{\textcolor{fillred}{[fill in]}\xspace}
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+\renewcommand{\arraystretch}{1.25}
+\setlist{itemsep=2pt,topsep=4pt}
+\captionsetup{font=small,labelfont=bf}
+\setlength{\parskip}{4pt}
+
+\lstset{
+  basicstyle=\ttfamily\small,
+  breaklines=true,
+  columns=fullflexible,
+  frame=single,
+  framerule=0.4pt,
+  rulecolor=\color{black!30},
+  xleftmargin=4pt,
+  xrightmargin=4pt,
+}
+
+\title{UMBB University Portal\\[4pt]
+  \large Designing, deploying and comparing a dynamic web application}
+\author{Group members: \FI}
+\date{3 December 2026}
+
+\begin{document}
+
+\maketitle
+
+% =====================================================================
+\section*{Introduction and requirements}
+
+We built one dynamic web application, the UMBB University Portal, and deployed
+the same code in two places: Docker containers in an Ubuntu VM on VirtualBox,
+and Render (PaaS). The frontend uses React~19 with Vite, the REST API runs on
+Node.js~22 with Express~5, and the database is PostgreSQL~16. Express also
+serves the built React files, so one container or one Render service runs the
+whole application.
+
+\begin{table}[H]
+  \centering
+  \caption{How the application meets each requirement of the brief}
+  \small
+  \begin{tabularx}{\textwidth}{L{0.36\textwidth} Y}
+    \toprule
+    \textbf{Requirement} & \textbf{How the application meets it} \\
+    \midrule
+    Home page with recent announcements
+      & \code{GET /api/home} returns the 3 latest announcements and counts \\
+    Departments from the database
+      & \code{GET /api/departments} reads the \code{departments} table \\
+    News and announcements
+      & \code{GET /api/news} with category filter and search,
+        \code{GET /api/news/:id} \\
+    Admin can add, edit and delete
+      & \code{/api/admin/*}, protected by a login session, a CSRF token and a
+        login rate limit \\
+    Data survives container restarts
+      & Docker volume \code{pgdata}; managed PostgreSQL on Render \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+The database has two tables, \code{departments} and \code{announcements}
+(title, summary, body, category, image, published flag and dates), plus a
+\code{session} table for logins. On startup the app waits for PostgreSQL,
+creates any missing tables, and inserts the sample data only when it is absent,
+so restarts never duplicate data.
+
+Table~\ref{tab:files} lists where each part of the application lives in the
+source code.
+
+\begin{table}[H]
+  \centering
+  \caption{Main source files}
+  \label{tab:files}
+  \small
+  \begin{tabularx}{\textwidth}{L{2.3cm} L{5.4cm} Y}
+    \toprule
+    \textbf{Part} & \textbf{Files} & \textbf{Role} \\
+    \midrule
+    Frontend & \code{client/src/App.jsx}, \code{pages/*.jsx},
+      \code{context/AuthContext.jsx} & React single-page app; calls the API
+      with \code{fetch}; Vite builds it into \code{client/dist} \\
+    Server entry & \code{server.js}, \code{src/app.js}, \code{src/config.js}
+      & Starts Express on port 3001, reads environment variables, sets
+      security headers and sessions, serves \code{client/dist} \\
+    Public API & \code{src/routes/public.js} & Home, departments and news
+      (read only) \\
+    Auth API & \code{src/routes/auth.js} & Login, logout and session status;
+      bcrypt check and login rate limit \\
+    Admin API & \code{src/routes/admin.js} & Dashboard and create, edit,
+      delete announcements \\
+    Database & \code{src/db.js}, \code{db/schema.sql}, \code{db/seed.sql} &
+      Connection pool, wait for the database, create tables, insert sample
+      data \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+% =====================================================================
+\section*{Part A: Cloud architecture and deployment choices}
+
+Both environments run the same three tiers: the browser, one web service (the
+Express API plus the built React files) and PostgreSQL. The service needs a
+reachable HTTP port, a database that only it can reach, persistent storage,
+secrets kept out of the code, and a health check (\code{GET /healthz}).
+
+\begin{figure}[H]
+  \centering
+  \begin{tikzpicture}[
+      font=\small,
+      box/.style={draw=black!55, rounded corners=3pt, fill=white, align=center,
+                  minimum width=4.4cm, minimum height=0.8cm},
+      data/.style={box, draw=blue!60!black, fill=blue!8, line width=0.8pt},
+      frame/.style={draw=black!55, fill=black!4, rounded corners=4pt,
+                    inner sep=0.3cm},
+      arr/.style={-{Latex[length=2mm]}, black!60, line width=0.6pt},
+      lbl/.style={font=\footnotesize, text=black!65},
+    ]
+
+    % Environment 1: Ubuntu VM with Docker
+    \node[box]  (hb)  at (0,0)    {Browser (physical host)};
+    \node[box]  (app) at (0,-2.2) {App container};
+    \node[data] (db)  at (0,-3.6) {PostgreSQL container};
+    \node[data] (vol) at (0,-5.0) {Volume \code{pgdata}};
+    \begin{scope}[on background layer]
+      \node[frame, fit=(app)(db)(vol),
+            label={[font=\small\bfseries]below:Ubuntu VM (VirtualBox)}] {};
+    \end{scope}
+    \draw[arr] (hb) -- (app) node[lbl, midway, right] {HTTP, port 3001};
+    \draw[arr] (app) -- (db) node[lbl, midway, right] {SQL};
+    \draw[arr] (db) -- (vol);
+
+    % Environment 2: Render
+    \node[box]  (ib)  at (6.2,0)    {Browser (Internet)};
+    \node[box]  (svc) at (6.2,-2.2) {Web service (Docker image)};
+    \node[data] (rdb) at (6.2,-3.6) {Managed PostgreSQL};
+    \begin{scope}[on background layer]
+      \node[frame, fit=(svc)(rdb),
+            label={[font=\small\bfseries]below:Render (PaaS)}] {};
+    \end{scope}
+    \draw[arr] (ib) -- (svc) node[lbl, midway, right] {HTTPS};
+    \draw[arr] (svc) -- (rdb) node[lbl, midway, right] {\code{DATABASE\_URL}};
+  \end{tikzpicture}
+  \caption{Architecture of both deployment environments. Blue boxes hold the
+    data that survives restarts. On the VM, both containers share a private
+    Docker network and only the app publishes a port; the team manages every
+    layer from the PC up. On Render, the platform provides HTTPS, the servers
+    and the database, and the team supplies only the image and its settings.}
+  \label{fig:architecture}
+\end{figure}
+
+The VM setup is IaaS: VirtualBox gives us virtual hardware and we manage
+everything above it. Render is PaaS: it runs our Docker image and a managed
+PostgreSQL database (close to DBaaS), and we supply the code, the configuration
+and the secrets.
+
+\begin{table}[H]
+  \centering
+  \caption{Who manages each layer}
+  \small
+  \begin{tabularx}{\textwidth}{Y L{4.2cm} L{2.6cm}}
+    \toprule
+    \textbf{Layer} & \textbf{VM + Docker} & \textbf{Render} \\
+    \midrule
+    Hardware, hypervisor, OS & Team & Render \\
+    Container runtime & Team (Docker Engine) & Render \\
+    Database server and backups & Team (container + volume) & Render \\
+    HTTPS and public URL & Team (none by default) & Render \\
+    Code, Dockerfile, secrets, app security & Team & Team \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+The VM is a private environment on our own hardware and LAN; Render is a public
+cloud. For a real university we would propose a hybrid setup, with the public
+pages on a PaaS and internal systems such as student records on university
+servers. We did not implement the hybrid setup, HTTPS on the VM or automated
+backups.
+
+% =====================================================================
+\section*{Part B: Build the Ubuntu server (virtual machine)}
+
+We used one Ubuntu Server 24.04 LTS VM for Parts C and D, sized for two small
+containers and for the Docker image build, which is the heaviest step.
+
+\begin{table}[H]
+  \centering
+  \caption{VM resources}
+  \small
+  \begin{tabularx}{\textwidth}{L{1.8cm} L{4.4cm} Y}
+    \toprule
+    \textbf{Resource} & \textbf{Value} & \textbf{Reason} \\
+    \midrule
+    vCPU & 2 & One core for the build, one for the app and PostgreSQL \\
+    RAM & 2 GB & The OS idles at about 300 to 400 MB, both containers use
+      under 300 MB, the build under 1 GB \\
+    Disk & 25 GB VDI, dynamically allocated & About 5 GB for the OS and 1 GB
+      for images, plus cache and volumes \\
+    Network & Bridged adapter & The VM gets its own LAN address (Part C) \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\begin{table}[H]
+  \centering
+  \caption{Observed resource usage}
+  \small
+  \begin{tabular}{llll}
+    \toprule
+    \textbf{Moment} & \textbf{CPU} & \textbf{RAM used} & \textbf{Disk used} \\
+    \midrule
+    Idle after boot & \FI & \FI & \FI \\
+    During image build & \FI & \FI & \FI \\
+    App running & \FI & \FI & \FI \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+We measured with \code{top}, \code{free -h}, \code{df -h} and
+\code{docker stats --no-stream}.
+
+For the resource change, we powered the VM off, lowered RAM from 2048~MB to
+1024~MB and timed \code{docker compose build --no-cache}. The build took \FI at
+2048~MB and \FI at 1024~MB; \textcolor{fillred}{[fill in what you saw, e.g.\
+swap use in \code{free -h}]}. The running app needs under 300~MB, so it kept
+working. VirtualBox only changes RAM and CPU while the VM is off, so every
+change needs a restart.
+
+% =====================================================================
+\section*{Part C: Configure and test virtual network connectivity}
+
+We used the Bridged Adapter, so the VM gets its own address from the router and
+the host opens \code{http://<VM-IP>:3001} directly. NAT would need a port
+forwarding rule for each port, and Host-only gives the VM no Internet access for
+pulling Docker images. Where the network blocks bridged devices (some
+university Wi-Fi does), NAT with a rule from host port 3001 to guest port 3001
+works instead.
+
+\begin{table}[H]
+  \centering
+  \caption{VirtualBox network modes considered}
+  \small
+  \begin{tabularx}{\textwidth}{L{2.8cm} L{3.2cm} L{2.4cm} Y}
+    \toprule
+    \textbf{Mode} & \textbf{Host to VM} & \textbf{VM to Internet} &
+      \textbf{Verdict} \\
+    \midrule
+    NAT (default) & Only with port forwarding & Yes & Works, but needs one
+      rule per port \\
+    Bridged Adapter & Yes, direct IP & Yes & Chosen: the VM behaves like a
+      server on the LAN \\
+    Host-only & Yes & No & Cannot pull Docker images on its own \\
+    NAT Network & Only with port forwarding & Yes & Meant for several VMs
+      talking to each other \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+The VM's address is \FI on interface \FI (\code{ip a}), with gateway \FI
+(\code{ip route}); the host is \FI. We installed \code{openssh-server} to manage
+the VM from the host and allowed ports 22 and 3001 in \code{ufw}.
+
+\begin{table}[H]
+  \centering
+  \caption{Connectivity tests}
+  \small
+  \begin{tabularx}{\textwidth}{L{3.2cm} L{4.2cm} Y}
+    \toprule
+    \textbf{Test} & \textbf{Command} & \textbf{Result} \\
+    \midrule
+    VM to Internet & \code{ping -c 4 8.8.8.8} & \FI \\
+    Host to VM & \code{ping <VM-IP>} & \FI \\
+    VM to host & \code{ping -c 4 <host-IP>} & \FI (the Windows firewall may
+      block it) \\
+    SSH from the host & \code{ssh user@<VM-IP>} & \FI \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+% =====================================================================
+\section*{Part D: Develop and deploy the application with Docker}
+
+The app and the database run in two containers on a private Docker network
+inside the VM: \code{umbb-university-portal-app} and
+\code{umbb-university-portal-postgres}. Only the app publishes a port (3001);
+PostgreSQL publishes none.
+
+The backend exposes a small REST API (Table~\ref{tab:api}). Public routes only
+read data. Every route that changes data needs an admin session and a CSRF token
+sent in the \code{X-CSRF-Token} header.
+
+\begin{table}[H]
+  \centering
+  \caption{API routes}
+  \label{tab:api}
+  \small
+  \begin{tabularx}{\textwidth}{L{6.2cm} L{3.1cm} Y}
+    \toprule
+    \textbf{Method and path} & \textbf{Access} & \textbf{Purpose} \\
+    \midrule
+    \code{GET /api/home} & Public & Latest announcements and counts \\
+    \code{GET /api/departments} & Public & List of departments \\
+    \code{GET /api/news}, \code{GET /api/news/:id} & Public & News list with
+      filter and search; one announcement \\
+    \code{POST /api/auth/login} & Public, rate limited & Admin login \\
+    \code{GET /api/auth/me} & Public & Session status and CSRF token \\
+    \code{POST /api/auth/logout} & Session + CSRF & Admin logout \\
+    \code{GET /api/admin/dashboard} & Session & All announcements and
+      counts \\
+    \code{POST /api/admin/announcements} & Session + CSRF & Create \\
+    \code{PUT /api/admin/announcements/:id} & Session + CSRF & Edit \\
+    \code{DELETE /api/admin/announcements/:id} & Session + CSRF & Delete \\
+    \code{GET /healthz} & Public & Checks the database with
+      \code{SELECT 1} \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+The Dockerfile has two stages on \code{node:22-alpine}. The first builds the
+React files; the second keeps only production dependencies, runs as the
+non-root \code{node} user and checks \code{/healthz} every 30~s.
+\code{.dockerignore} keeps \code{.env} out of the image.
+
+\begin{table}[H]
+  \centering
+  \caption{Container configuration in \code{docker-compose.yml}}
+  \small
+  \begin{tabularx}{\textwidth}{L{3.1cm} Y L{4.3cm}}
+    \toprule
+    \textbf{Item} & \textbf{Setting} & \textbf{Why} \\
+    \midrule
+    PostgreSQL container & \code{postgres:16-alpine}, credentials from
+      \code{.env}, \code{pg\_isready} health check & Official, small image \\
+    App container & Built from the Dockerfile; \code{DATABASE\_URL} points to
+      host \code{postgres} & Docker's DNS resolves the service name \\
+    Network \code{backend} & Bridge network shared by both containers & The
+      database cannot be reached from outside \\
+    Ports & \code{3001:3001} on the app only & The database is not exposed \\
+    Volumes \code{pgdata}, \code{uploads} & Database files and uploaded images
+      & Data survives container recreation \\
+    \code{depends\_on}, \code{restart} & Wait for a healthy database;
+      \code{unless-stopped} & Clean start order; containers return after a
+      reboot \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+To deploy, copy \code{.env.example} to \code{.env}, set the passwords, run
+\code{docker compose up -d --build}, and open \code{http://<VM-IP>:3001} from
+the host. The admin login is at \code{/admin/login}.
+
+Persistence test:
+
+\begin{enumerate}
+  \item Log in as admin and create an announcement called ``Persistence test''.
+  \item Check that the row is in PostgreSQL with \code{psql} (command in the
+        appendix). Result: \FI.
+  \item Restart the database container and reload the page. Result: \FI.
+  \item Remove and recreate the database container with
+        \code{docker compose rm -sf postgres} and \code{docker compose up -d},
+        then check again. The row should still be there because \code{pgdata}
+        was kept. Result: \FI.
+\end{enumerate}
+
+\code{docker compose down -v} deletes the volumes, and the data with them. All
+17 automated API tests (\code{npm test}) passed on 3 December 2026 after
+\code{npm run build}.
+
+% =====================================================================
+\section*{Part E: Deploy the application using Render (PaaS)}
+
+On Render the same Dockerfile runs as a web service next to a managed
+PostgreSQL database. Both are declared in \code{render.yaml}, so creating a
+Blueprint from the GitHub repository sets everything up. The only value typed
+by hand is \code{ADMIN\_PASSWORD}.
+
+\begin{table}[H]
+  \centering
+  \caption{Render configuration from \code{render.yaml}}
+  \small
+  \begin{tabularx}{\textwidth}{L{3.6cm} Y}
+    \toprule
+    \textbf{Setting} & \textbf{Value} \\
+    \midrule
+    Database & Managed PostgreSQL \code{university}, free plan, Frankfurt \\
+    Web service & \code{runtime: docker}, free plan, Frankfurt, health check
+      \code{/healthz} \\
+    \code{DATABASE\_URL} & Injected by Render from the database \\
+    \code{SESSION\_SECRET} & Generated by Render \\
+    \code{ADMIN\_PASSWORD} & Entered in the dashboard, never stored in Git \\
+    \code{TRUST\_PROXY} & \code{1}, because the app sits behind Render's HTTPS
+      proxy \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+The code reads \code{DATABASE\_URL} the same way in both environments: Docker
+Compose builds it from \code{.env}, and Render injects it. Render takes care of
+the servers, the OS, image builds, HTTPS and the database server. We look after
+the code, the configuration and the application's security.
+
+Public URL: \FI. We created an announcement and restarted the service; it was
+still listed afterwards because it lives in the database, outside the
+container. Result: \textcolor{fillred}{[fill in screenshot]}.
+
+We planned around the free plan's limits, which are worth rechecking on
+Render's pricing page before deploying. The service sleeps after about
+15~minutes without traffic and takes roughly 30 to 60~s to wake up. The free
+database expires after a fixed period (30 days when we checked). The container
+disk is ephemeral, so uploaded images disappear on restart, although the
+announcement text stays in the database.
+
+% =====================================================================
+\section*{Part F: Compare and evaluate the two environments}
+
+Render was faster to set up and gave us HTTPS and a public URL for free. The VM
+gave us full control and kept uploaded images, but every layer was our job.
+
+\begin{table}[H]
+  \centering
+  \caption{Comparison of the two environments}
+  \small
+  \begin{tabularx}{\textwidth}{L{2.9cm} Y Y}
+    \toprule
+    \textbf{Criterion} & \textbf{VM + Docker} & \textbf{Render} \\
+    \midrule
+    Setup effort & High: OS, Docker, network, firewall (\FI hours) & Low: repo,
+      Blueprint, one password (\FI minutes) \\
+    Control & Full, down to the OS and its resources & Code, env vars, plan
+      and region \\
+    Networking & LAN only, plain HTTP & Public HTTPS URL \\
+    Database persistence & Volumes; backups are our job & Managed database; the
+      free one expires \\
+    Uploaded images & Kept in a volume & Lost on restart \\
+    Updates & Manual \code{git pull} and rebuild & Automatic on each push \\
+    Availability & Only while the host PC is on & Always on, with free-plan
+      cold starts (\FI s) \\
+    Scaling & One PC & Bigger plan or more instances \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+For the university's public portal we recommend a PaaS like Render on a paid
+plan, with object storage for images. A small IT team gets HTTPS, uptime,
+deploys on push and database backups without running servers. The
+self-managed VM is the better choice when data has to stay on university
+servers, when the service is only for the campus network, or in teaching labs
+where students are supposed to handle every layer.
+
+% =====================================================================
+\section*{Problems encountered and security}
+
+\begin{table}[H]
+  \centering
+  \caption{Problems and fixes}
+  \small
+  \begin{tabularx}{\textwidth}{L{5.6cm} Y}
+    \toprule
+    \textbf{Problem} & \textbf{Fix} \\
+    \midrule
+    The app started before PostgreSQL was ready & \code{depends\_on} with a
+      health check, plus a retry loop in \code{src/db.js} \\
+    ``Password authentication failed'' after changing
+      \code{POSTGRES\_PASSWORD} & PostgreSQL sets the password only when the
+      volume is created; recreate it with \code{docker compose down -v} or use
+      \code{ALTER USER} \\
+    Admin session lost on Render & \code{TRUST\_PROXY=1}, so Express trusts
+      Render's HTTPS proxy \\
+    Uploaded images lost on Render & Known free-plan limit; the text stays in
+      the database \\
+    The host could not reach the VM & \FI \\
+    Sample data used real names and emails & The brief asks for fictional data;
+      replace it in \code{db/seed.sql} before submission \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+Security measures in the application:
+
+\begin{itemize}
+  \item The admin password is never stored in the database. It is read from an
+        environment variable and kept in memory only as a bcrypt hash.
+  \item Sessions are stored in PostgreSQL behind an \code{httpOnly},
+        \code{sameSite=lax} cookie that expires after 8 hours, and the session
+        ID changes at login.
+  \item Every create, edit, delete and logout request needs a CSRF token.
+  \item An IP is blocked for 15 minutes after 5 failed logins.
+  \item All SQL queries are parameterized (\code{\$1}, \code{\$2}, \ldots),
+        which prevents SQL injection.
+  \item Uploads are limited to PNG, JPG and WebP files of up to 8~MB, saved
+        under random names; SVG files are refused.
+  \item In Docker the database has no published port, the app runs as the
+        non-root \code{node} user, and \code{.env} stays out of Git and out of
+        the image.
+\end{itemize}
+
+% =====================================================================
+\section*{Appendix: commands}
+
+Docker was installed from Docker's official apt repository, following
+\href{https://docs.docker.com/engine/install/ubuntu/}{Install Docker Engine on
+Ubuntu}.
+
+\begin{lstlisting}
+cp .env.example .env && nano .env
+docker compose up -d --build
+docker compose ps
+docker compose logs -f app
+docker volume ls
+docker exec -it umbb-university-portal-postgres psql -U university -d university -c "SELECT id, title FROM announcements ORDER BY id DESC LIMIT 3;"
+docker restart umbb-university-portal-postgres
+docker compose rm -sf postgres && docker compose up -d
+\end{lstlisting}
+
+The three configuration files below are copied unchanged from the repository.
+
+\subsection*{Dockerfile}
+
+\begin{lstlisting}[basicstyle=\ttfamily\footnotesize]
+FROM node:22-alpine AS build
+
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci
+COPY . .
+RUN npm run build
+
+FROM node:22-alpine
+
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev && npm cache clean --force
+
+COPY server.js ./
+COPY src ./src
+COPY db ./db
+COPY public ./public
+COPY --from=build /app/client/dist ./client/dist
+
+RUN mkdir -p public/uploads && chown -R node:node public/uploads
+USER node
+
+ENV NODE_ENV=production
+ENV PORT=3001
+EXPOSE 3001
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s \
+  CMD wget -qO- http://127.0.0.1:3001/healthz || exit 1
+
+CMD ["node", "server.js"]
+\end{lstlisting}
+
+\subsection*{docker-compose.yml}
+
+\begin{lstlisting}[basicstyle=\ttfamily\footnotesize]
+name: umbb-university-portal
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: umbb-university-portal-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    networks:
+      - backend
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  app:
+    build: .
+    image: umbb-university-portal-app
+    container_name: umbb-university-portal-app
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      SESSION_SECRET: ${SESSION_SECRET}
+      ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD}
+      TRUST_PROXY: ${TRUST_PROXY:-0}
+    ports:
+      - "3001:3001"
+    volumes:
+      - uploads:/app/public/uploads
+    networks:
+      - backend
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+networks:
+  backend:
+
+volumes:
+  pgdata:
+  uploads:
+\end{lstlisting}
+
+\subsection*{render.yaml}
+
+\begin{lstlisting}[basicstyle=\ttfamily\footnotesize]
+databases:
+  - name: umbb-university-portal-db
+    databaseName: university
+    user: university
+    plan: free
+    region: frankfurt
+
+services:
+  - type: web
+    name: umbb-university-portal
+    runtime: docker
+    plan: free
+    region: frankfurt
+    healthCheckPath: /healthz
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: umbb-university-portal-db
+          property: connectionString
+      - key: SESSION_SECRET
+        generateValue: true
+      - key: ADMIN_USERNAME
+        value: admin
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: TRUST_PROXY
+        value: "1"
+\end{lstlisting}
+
+\end{document}

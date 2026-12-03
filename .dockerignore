@@ -1,0 +1,16 @@
+node_modules
+client/dist
+public/uploads/*
+!public/uploads/.gitkeep
+.git
+.env
+.env.*
+tests
+code-explained
+*.md
+*.pdf
+*.log
+.sii
+*.zip
+univ_portal_v2
+env
