@@ -31,3 +31,4 @@ public/uploads/*
 *.zip
 univ_portal_v2/
 /env
+report/

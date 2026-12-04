@@ -9,8 +9,6 @@ In production, Express serves both the REST API and the built React app from one
 - **Ubuntu VM + Docker:** Two containers (`umbb-university-portal-app` and `umbb-university-portal-postgres`) running in VirtualBox with persistent volumes (`pgdata` and `uploads`).
 - **Render:** A Docker web service with a managed PostgreSQL database configured in [`render.yaml`](render.yaml), live at https://umbb-university-portal-xvv1.onrender.com.
 
-You can read the full write-up and comparison in [`report/umbb-report.pdf`](report/umbb-report.pdf).
-
 ## Stack
 
 - **Frontend:** React 19, React Router, Vite
