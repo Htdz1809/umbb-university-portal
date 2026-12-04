@@ -28,17 +28,7 @@ cd umbb-university-portal
 docker compose up -d --build
 ```
 
-The portal will be available at `http://<VM-IP>:3001` (or `http://localhost:3001` locally), with the admin login at `/admin/login`. PostgreSQL stays on the internal Docker `backend` network and is not exposed outside.
-
-- Logs: `docker compose logs -f`
-- Stop and keep data: `docker compose down`
-- Stop and wipe volumes: `docker compose down -v`
-
-## Render deployment
-
-[`render.yaml`](render.yaml) sets up the PostgreSQL database (`umbb-university-portal-db`) and Docker web service (`umbb-university-portal`) in Frankfurt with `/healthz` health checks and `TRUST_PROXY=1`.
-
-On Render's free plan, the service sleeps after inactivity (so the first request takes a bit to wake up) and uploaded images are lost when the container restarts, though all posts stay saved in PostgreSQL.
+**Note:** On Render's free plan, the service sleeps after inactivity (so the first request takes a bit to wake up) and uploaded images are lost when the container restarts, though all posts stay saved in PostgreSQL.
 
 ## Environment variables
 
