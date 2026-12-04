@@ -18,21 +18,6 @@ You can read the full write-up and comparison in [`report/umbb-report.pdf`](repo
 - **Database:** PostgreSQL 16
 - **Security:** `helmet`, `express-session` (stored in PostgreSQL), `bcryptjs`, login rate limiting, CSRF tokens, and parameterized SQL queries
 
-## Project layout
-
-```text
-umbb-university-portal/
-|-- client/       React app (pages, header/footer, auth context)
-|-- src/          Express server, config, DB init, routes, middleware
-|-- db/           SQL schema and sample seed data
-|-- public/       Static assets and uploads folder
-|-- report/       Project report (umbb-report.pdf)
-|-- tests/        API tests
-|-- Dockerfile
-|-- docker-compose.yml
-`-- render.yaml
-```
-
 ## Run with Docker
 
 Add a `.env` file with the variables below, then start the containers:
@@ -65,11 +50,3 @@ On Render's free plan, the service sleeps after inactivity (so the first request
 | `ADMIN_USERNAME`, `ADMIN_PASSWORD` | Admin login credentials |
 | `TRUST_PROXY` | `1` behind Render's proxy, `0` on the local VM |
 | `PORT` | Server port (defaults to `3001`) |
-
-## Tests
-
-```bash
-npm install
-npm run check
-npm test
-```
